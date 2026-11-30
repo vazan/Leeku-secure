@@ -2462,9 +2462,15 @@ app.get('/api/file-folders', authenticateUser as express.RequestHandler, async (
          AND (
            @includeSystem=1 OR NOT (
              (ff.parent_folder_id IS NULL AND ff.name=@systemFolderName)
-             OR ff.parent_folder_id IN (
-               SELECT id FROM file_folders
-               WHERE owner_user_id=@ownerId AND parent_folder_id IS NULL AND name=@systemFolderName
+             -- EXISTS, not IN: for root folders parent_folder_id is NULL and
+             -- NULL IN (<non-empty>) is UNKNOWN, so NOT(...) would hide every
+             -- root folder of a user who owns the system update folder.
+             OR EXISTS (
+               SELECT 1 FROM file_folders sys_root
+               WHERE sys_root.id=ff.parent_folder_id
+                 AND sys_root.owner_user_id=@ownerId
+                 AND sys_root.parent_folder_id IS NULL
+                 AND sys_root.name=@systemFolderName
              )
            )
          )
