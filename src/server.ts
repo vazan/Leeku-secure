@@ -7294,7 +7294,7 @@ export function stopTrashPurge(): void {
 }
 
 interface TrashedFileRow {
-  id: string; stored_path: string; owner_user_id: string;
+  id: string; stored_path: string; storage_device_id: string | null; owner_user_id: string;
   original_name_encrypted: Buffer; original_name_iv: Buffer; original_name_auth_tag: Buffer;
   deleted_at: Date; size_bytes: number;
 }
