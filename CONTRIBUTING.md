@@ -28,7 +28,7 @@ Install all of the following before attempting to run the project locally.
 | Node.js | v22.x LTS or later | https://nodejs.org or `winget install OpenJS.NodeJS.LTS` |
 | npm | v10.x or later (bundled with Node.js) | Verify: `npm --version` |
 | Git | 2.40+ | https://git-scm.com |
-| TypeScript | ~5.8.x (installed via npm, not globally) | `npx tsc --version` after `npm install` |
+| TypeScript | ~7.0.x (installed via npm, not globally) | `npx tsc --version` after `npm install` |
 | OpenSSL | Any recent version | https://slproweb.com/products/Win32OpenSSL.html (Windows) |
 | SQL Server 2022 | Developer Edition or Express | https://www.microsoft.com/en-us/sql-server/sql-server-downloads |
 
