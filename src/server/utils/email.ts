@@ -77,7 +77,7 @@ function getTransporter(): Transporter {
     transporterConfigSignature = signature;
     console.log(
       `[email] SMTP transporter created: ${config.host}:${config.port} ` +
-      `(secure=${config.secure}, auth=${maskEmail(String(config.auth.user))}, from=${maskEmail(smtpFrom)})`
+      `(secure=${config.secure}, tlsVerify=${config.tls.rejectUnauthorized}, auth=${maskEmail(String(config.auth.user))}, from=${maskEmail(smtpFrom)})`
     );
   }
   return transporter;
