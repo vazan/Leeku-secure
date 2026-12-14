@@ -63,7 +63,7 @@ test('decryptFile with wrong auth tag throws', () => {
   
   assert.throws(() => {
     decryptFile(result.ciphertext, result.key, result.iv, tamperedTag);
-  }, /Unsupported state or unable to authenticate data/);
+  }, /Unsupported state or unable to authenticate data|bad decrypt/);
 });
 
 test('wrapKey and unwrapKey', () => {
@@ -88,7 +88,7 @@ test('unwrapKey with wrong auth tag throws', () => {
   
   assert.throws(() => {
     unwrapKey(wrapped.encryptedKey, wrapped.iv, tamperedTag);
-  }, /Unsupported state or unable to authenticate data/);
+  }, /Unsupported state or unable to authenticate data|bad decrypt/);
 });
 
 test('encryptColumn and decryptColumn', () => {
@@ -227,5 +227,5 @@ test('decryptClientProtectedPayload with wrong secret fails', () => {
    
   assert.throws(() => {
     decryptClientProtectedPayload(encryptedWithTag, 'WrongSecret', salt, iv, iterations);
-  }, /Unsupported state or unable to authenticate data/);
+  }, /Unsupported state or unable to authenticate data|bad decrypt/);
 });

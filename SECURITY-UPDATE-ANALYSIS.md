@@ -17,6 +17,13 @@ A comprehensive security audit has identified **77 vulnerabilities** across the 
 - **36 MODERATE** vulnerabilities that should be addressed
 - **8 LOW** severity issues (lower priority)
 
+### Update 2026-12-14 (npm, branch `postgresql`)
+- **vite** 8.3.5 → 8.4.3: fixes GHSA-p4f5-76q4-ffq7 / CVE-2026-140097 (critical RCE, affects vite >=8.3.0 <=8.3.6).
+- **shadcn** 4.21.4 → 4.24.1 (exact pin), then `npm audit fix` and `npm update rimraf` (6.1.3 → 6.1.5, within `^6.1.3`).
+- Fixed transitive items: cross-spawn → 7.1.2, ws → 8.23.2, zod → 4.6.7, glob → 15.0.5, minimatch → 11.0.13; hono and @hono/node-server are no longer in the dependency tree.
+- `npm audit` before: 11 (1 critical, 4 high, 6 moderate). After: **0 vulnerabilities**. No `--force`, no `overrides`.
+- Dockerfile switched from pnpm to npm (`npm ci` with `package-lock.json`, `npm run build && npm prune --omit=dev`).
+
 ---
 
 ## Current Dependency Versions
@@ -28,13 +35,13 @@ nodemailer@9.0.3             ✗ VULNERABLE (Multiple GHSA advisories)
 multer@2.2.0                 ✗ VULNERABLE (Multiple GHSA advisories)
 express@5.2.1                ✓ Updated (no direct advisories)
 express-rate-limit@8.6.1     ✓ Updated (no direct advisories)
-vite@8.2.0                   ✓ Updated (no direct advisories)
+vite@8.4.3                   ✓ Updated (fixes GHSA-p4f5-76q4-ffq7 / CVE-2026-140097 in 8.3.0-8.3.6)
 typescript@7.0.2             ✓ Updated (no direct advisories)
 @types/node@22.20.1          ✓ Updated (no direct advisories)
 @types/express@5.0.6         ✗ VULNERABLE (GHSA-6qxp-vccf-f47h via shadcn)
 @types/nodemailer@8.0.1      ✓ Updated (no direct advisories)
 axios@1.29.0                 (not found - likely via other deps)
-shadcn@4.16.1                ✗ VULNERABLE (transitive deps)
+shadcn@4.24.1                ✓ Updated (transitive deps fixed; npm audit: 0)
 ```
 
 ### Transitive Dependencies (via pnpm-lock.yaml)
@@ -226,7 +233,7 @@ Key packages affected:
    - concurrently ✓ (fixed in Phase 1)
    - nodemailer (fixed in Phase 2)
    - multer → 2.4.0+ (minor update)
-   - vite → Check for latest (currently 8.2.0)
+   - vite → 8.4.3 (done 2026-12-14; fixes GHSA-p4f5-76q4-ffq7 / CVE-2026-140097)
    - typescript → Check for latest (currently 7.0.2)
 
 3. **Update devDependencies:**
@@ -284,7 +291,7 @@ Key packages affected:
 | express-rate-limit | 8.6.1 | Latest | Patch | Low | Rate limiting tests |
 | nodemailer | 9.0.3 | 10.0.2+ | Major | **High** | **Full email flow** |
 | multer | 2.2.0 | 2.4.0+ | Minor | Medium | Upload functionality |
-| vite | 8.2.0 | Latest | Minor | Low | Build process |
+| vite | 8.3.5 | 8.4.3 (done) | Minor | Low | Build process |
 | typescript | 7.0.2 | Latest | Patch | Low | Type checking |
 
 ---
