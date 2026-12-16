@@ -93,6 +93,11 @@ import {
   type DeviceMigrationResult,
 } from './server/utils/storage-devices.js';
 import { getTextPreviewKind, TEXT_PREVIEW_MAX_BYTES } from './server/utils/text-preview.js';
+import {
+  createSqlFolderTreeDeleteDeps,
+  deleteFolderTreeFiles,
+  type FolderTreeDeleteDeps,
+} from './server/utils/folder-tree-delete.js';
 import type { AdminFileFolder, Quota, User, FileMetadata, FileFolder, FolderShareLink, ShareLink, SystemLog, SystemStats } from './app/shared/types/index.js';
 
 const runtimeDir = (() => {
@@ -539,6 +544,10 @@ async function resolveVaultPathForRow(deviceId: string | null | undefined, store
     if (dev) return resolveBlobPath(dev, storedPath);
   }
   return path.join(FILE_VAULT, storedPath);
+}
+
+function folderTreeDeleteDeps(folderId: string, ownerId: string): FolderTreeDeleteDeps {
+  return createSqlFolderTreeDeleteDeps({ getRequest, sql, resolveVaultPath: resolveVaultPathForRow }, folderId, ownerId);
 }
 
 function configureHttpServer(server: http.Server): http.Server {
@@ -2626,130 +2635,10 @@ app.post('/api/file-folders/:id/delete', authenticateUser as express.RequestHand
         offset += BATCH_SIZE;
       }
     } else {
-      // Delete files - process in batches to avoid timeout
-      let totalStorageToRemove = 0n;
-      
-      while (true) {
-        const filesReq = await getRequest();
-        filesReq.input('folderId', sql.UniqueIdentifier, folderId);
-        filesReq.input('ownerId', sql.UniqueIdentifier, req.userId!);
-        filesReq.input('batchSize', sql.Int, BATCH_SIZE);
-        
-        const filesResult = await filesReq.query<{id:string;stored_path:string;size_bytes:number;status:string;storage_device_id:string|null}>(
-          `;WITH folder_tree AS (
-             SELECT id FROM file_folders WHERE id=@folderId AND owner_user_id=@ownerId
-             UNION ALL
-             SELECT ff.id
-             FROM file_folders ff
-             INNER JOIN folder_tree ft ON ff.parent_folder_id=ft.id
-             WHERE ff.owner_user_id=@ownerId
-           )
-           SELECT id, stored_path, size_bytes, status, storage_device_id
-           FROM files
-           WHERE owner_user_id=@ownerId AND folder_id IN (SELECT id FROM folder_tree)
-           ORDER BY id
-           OFFSET 0 ROWS FETCH NEXT @batchSize ROWS ONLY`
-        );
-        
-        const files = filesResult.recordset;
-        if (files.length === 0) break;
-        
-        // Process vault file deletions in batches.
-        // A file's physical data may live in TWO places: the current blob
-        // (files.stored_path) and one or more archived-version blobs
-        // (file_versions.stored_path). The DB DELETE below cascades file_versions
-        // rows away, so we must unlink BOTH sets of blobs here — otherwise archived
-        // versions become orphaned on disk and leak vault storage (the 25k leftover
-        // blobs reported by ops). Every unlink is guarded by existsSync so blobs
-        // that were already purged (trash purge, prior soft-delete, etc.) do not
-        // spam ENOENT errors into the console.
-        const fileBatchSize = 25;
-        for (let i = 0; i < files.length; i += fileBatchSize) {
-          const batch = files.slice(i, i + fileBatchSize);
-
-          // Collect this batch's archived-version blob paths BEFORE the rows are
-          // cascaded away, so no version blob is left behind.
-          let versionPaths: { stored_path: string; storage_device_id: string | null }[] = [];
-          try {
-            const verReq = await getRequest();
-            batch.forEach((file, idx) => verReq.input(`fid${idx}`, sql.UniqueIdentifier, file.id));
-            const verRes = await verReq.query<{ stored_path: string; storage_device_id: string | null }>(
-              `SELECT stored_path, storage_device_id FROM file_versions
-               WHERE file_id IN (${batch.map((_, idx) => `@fid${idx}`).join(', ')})`
-            );
-            versionPaths = verRes.recordset.map((v) => ({ stored_path: v.stored_path, storage_device_id: v.storage_device_id }));
-          } catch (err) {
-            // Enumeration failure is not fatal: the DB delete still proceeds and we
-            // fall back to unlinking only the current blobs, plus whatever versions
-            // we managed to gather. A later vault sweep can reclaim leftovers.
-            console.warn('[DELETE FOLDER] Could not enumerate archived version blobs:', err);
-            versionPaths = [];
-          }
-
-          await Promise.all([
-            ...batch.map(async (file) => {
-              const vaultPath = await resolveVaultPathForRow(file.storage_device_id, file.stored_path);
-              if (!fs.existsSync(vaultPath)) return;
-              return fs.promises.unlink(vaultPath).catch((err) => {
-                console.error(`[DELETE FOLDER] Failed to delete vault file ${file.id} (${file.stored_path}):`, err);
-              });
-            }),
-            ...versionPaths.map(async (v) => {
-              const vaultPath = await resolveVaultPathForRow(v.storage_device_id, v.stored_path);
-              if (!fs.existsSync(vaultPath)) return;
-              return fs.promises.unlink(vaultPath).catch((err) => {
-                console.error(`[DELETE FOLDER] Failed to delete archived version vault file (${v.stored_path}):`, err);
-              });
-            }),
-          ]);
-        }
-        
-        // Calculate storage to remove
-        const storageForThisBatch = files
-          .filter((file) => file.status === 'Available')
-          .reduce((total, file) => total + BigInt(Number(file.size_bytes || 0)), 0n);
-        totalStorageToRemove += storageForThisBatch;
-        
-        // Remove share links for this batch's files BEFORE deleting them so no
-        // version_id pin blocks the file_versions cascade (FK_share_links_version
-        // is NO ACTION). Guarded to the batch so we only touch this batch.
-        if (files.length > 0) {
-          const delSharesReq = await getRequest();
-          files.forEach((file, idx) => delSharesReq.input(`fid${idx}`, sql.UniqueIdentifier, file.id));
-          await delSharesReq.query(
-            `DELETE FROM share_links WHERE file_id IN (${files.map((_, idx) => `@fid${idx}`).join(', ')})`
-          );
-        }
-        
-        // Delete database records in batch
-        const deleteReq = await getRequest();
-        deleteReq.input('folderId', sql.UniqueIdentifier, folderId);
-        deleteReq.input('ownerId', sql.UniqueIdentifier, req.userId!);
-        deleteReq.input('batchSize', sql.Int, BATCH_SIZE);
-        
-        await deleteReq.query(
-          `;WITH folder_tree AS (
-             SELECT id FROM file_folders WHERE id=@folderId AND owner_user_id=@ownerId
-             UNION ALL
-             SELECT ff.id
-             FROM file_folders ff
-             INNER JOIN folder_tree ft ON ff.parent_folder_id=ft.id
-             WHERE ff.owner_user_id=@ownerId
-           )
-           DELETE TOP (@batchSize) FROM files
-           WHERE owner_user_id=@ownerId AND folder_id IN (SELECT id FROM folder_tree)`
-        );
-        
-        filesDeletedCount += files.length;
-      }
-      
-      // Update user storage once at the end
-      if (totalStorageToRemove > 0n) {
-        const storageReq = await getRequest();
-        storageReq.input('sz', sql.BigInt, totalStorageToRemove);
-        storageReq.input('ownerId', sql.UniqueIdentifier, req.userId!);
-        await storageReq.query('UPDATE users SET storage_used_bytes=CASE WHEN storage_used_bytes-@sz<0 THEN 0 ELSE storage_used_bytes-@sz END WHERE id=@ownerId');
-      }
+      // Delete files in id-pinned batches; quota is released per batch in the
+      // same transaction as the row delete (see utils/folder-tree-delete.ts).
+      const deletion = await deleteFolderTreeFiles(folderTreeDeleteDeps(folderId, req.userId!));
+      filesDeletedCount += deletion.filesDeleted;
     }
     
     // Delete folders in bottom-up batches to handle SAME TABLE REFERENCE constraint
@@ -6373,134 +6262,10 @@ app.post('/api/admin/file-folders/:id/delete', authenticateUser as express.Reque
         offset += 100;
       }
     } else {
-      // Delete files - process in batches to avoid timeout
-      let offset = 0;
-      let totalStorageToRemove = 0n;
-      
-      while (true) {
-        const filesReq = await getRequest();
-        filesReq.input('folderId', sql.UniqueIdentifier, folderId);
-        filesReq.input('ownerId', sql.UniqueIdentifier, ownerId);
-        filesReq.input('batchSize', sql.Int, 100);
-        filesReq.input('offset', sql.Int, offset);
-        
-        const filesResult = await filesReq.query<{id:string;stored_path:string;size_bytes:number;status:string;storage_device_id:string|null}>(
-          `;WITH folder_tree AS (
-             SELECT id FROM file_folders WHERE id=@folderId AND owner_user_id=@ownerId
-             UNION ALL
-             SELECT ff.id
-             FROM file_folders ff
-             INNER JOIN folder_tree ft ON ff.parent_folder_id=ft.id
-             WHERE ff.owner_user_id=@ownerId
-           )
-           SELECT id, stored_path, size_bytes, status, storage_device_id
-           FROM files
-           WHERE owner_user_id=@ownerId AND folder_id IN (SELECT id FROM folder_tree)
-           ORDER BY id
-           OFFSET @offset ROWS FETCH NEXT @batchSize ROWS ONLY`
-        );
-        
-        const files = filesResult.recordset;
-        if (files.length === 0) break;
-        
-        // Process vault file deletions in batches.
-        // A file's physical data may live in TWO places: the current blob
-        // (files.stored_path) and one or more archived-version blobs
-        // (file_versions.stored_path). The DB DELETE below cascades file_versions
-        // rows away, so we must unlink BOTH sets of blobs here — otherwise archived
-        // versions become orphaned on disk and leak vault storage (the 25k leftover
-        // blobs reported by ops). Every unlink is guarded by existsSync so blobs
-        // that were already purged (trash purge, prior soft-delete, etc.) do not
-        // spam ENOENT errors into the console.
-        const fileBatchSize = 25;
-        for (let i = 0; i < files.length; i += fileBatchSize) {
-          const batch = files.slice(i, i + fileBatchSize);
-
-          // Collect this batch's archived-version blob paths BEFORE the rows are
-          // cascaded away, so no version blob is left behind.
-          let versionPaths: { stored_path: string; storage_device_id: string | null }[] = [];
-          try {
-            const verReq = await getRequest();
-            batch.forEach((file, idx) => verReq.input(`fid${idx}`, sql.UniqueIdentifier, file.id));
-            const verRes = await verReq.query<{ stored_path: string; storage_device_id: string | null }>(
-              `SELECT stored_path, storage_device_id FROM file_versions
-               WHERE file_id IN (${batch.map((_, idx) => `@fid${idx}`).join(', ')})`
-            );
-            versionPaths = verRes.recordset.map((v) => ({ stored_path: v.stored_path, storage_device_id: v.storage_device_id }));
-          } catch (err) {
-            // Enumeration failure is not fatal: the DB delete still proceeds and we
-            // fall back to unlinking only the current blobs, plus whatever versions
-            // we managed to gather. A later vault sweep can reclaim leftovers.
-            console.warn('[DELETE FOLDER] Could not enumerate archived version blobs:', err);
-            versionPaths = [];
-          }
-
-          await Promise.all([
-            ...batch.map(async (file) => {
-              const vaultPath = await resolveVaultPathForRow(file.storage_device_id, file.stored_path);
-              if (!fs.existsSync(vaultPath)) return;
-              return fs.promises.unlink(vaultPath).catch((err) => {
-                console.error(`[DELETE FOLDER] Failed to delete vault file ${file.id} (${file.stored_path}):`, err);
-              });
-            }),
-            ...versionPaths.map(async (v) => {
-              const vaultPath = await resolveVaultPathForRow(v.storage_device_id, v.stored_path);
-              if (!fs.existsSync(vaultPath)) return;
-              return fs.promises.unlink(vaultPath).catch((err) => {
-                console.error(`[DELETE FOLDER] Failed to delete archived version vault file (${v.stored_path}):`, err);
-              });
-            }),
-          ]);
-        }
-        
-        // Calculate storage to remove
-        const storageForThisBatch = files
-          .filter((file) => file.status === 'Available')
-          .reduce((total, file) => total + BigInt(Number(file.size_bytes || 0)), 0n);
-        totalStorageToRemove += storageForThisBatch;
-        
-        // Remove share links for this batch's files BEFORE deleting them so no
-        // version_id pin blocks the file_versions cascade (FK_share_links_version
-        // is NO ACTION). Guarded to the batch so we only touch this batch.
-        if (files.length > 0) {
-          const delSharesReq = await getRequest();
-          files.forEach((file, idx) => delSharesReq.input(`fid${idx}`, sql.UniqueIdentifier, file.id));
-          await delSharesReq.query(
-            `DELETE FROM share_links WHERE file_id IN (${files.map((_, idx) => `@fid${idx}`).join(', ')})`
-          );
-        }
-        
-        // Delete database records in batch
-        const deleteReq = await getRequest();
-        deleteReq.input('folderId', sql.UniqueIdentifier, folderId);
-        deleteReq.input('ownerId', sql.UniqueIdentifier, ownerId);
-        deleteReq.input('batchSize', sql.Int, 100);
-        deleteReq.input('offset', sql.Int, offset);
-        
-        await deleteReq.query(
-          `;WITH folder_tree AS (
-             SELECT id FROM file_folders WHERE id=@folderId AND owner_user_id=@ownerId
-             UNION ALL
-             SELECT ff.id
-             FROM file_folders ff
-             INNER JOIN folder_tree ft ON ff.parent_folder_id=ft.id
-             WHERE ff.owner_user_id=@ownerId
-           )
-           DELETE TOP (@batchSize) FROM files
-           WHERE owner_user_id=@ownerId AND folder_id IN (SELECT id FROM folder_tree)`
-        );
-        
-        filesDeletedCount += files.length;
-        offset += 100;
-      }
-      
-      // Update user storage once at the end
-      if (totalStorageToRemove > 0n) {
-        const storageReq = await getRequest();
-        storageReq.input('sz', sql.BigInt, totalStorageToRemove);
-        storageReq.input('ownerId', sql.UniqueIdentifier, ownerId);
-        await storageReq.query('UPDATE users SET storage_used_bytes=CASE WHEN storage_used_bytes-@sz<0 THEN 0 ELSE storage_used_bytes-@sz END WHERE id=@ownerId');
-      }
+      // Delete files in id-pinned batches; quota is released per batch in the
+      // same transaction as the row delete (see utils/folder-tree-delete.ts).
+      const deletion = await deleteFolderTreeFiles(folderTreeDeleteDeps(folderId, ownerId));
+      filesDeletedCount += deletion.filesDeleted;
     }
     
     // Delete folders in bottom-up batches to handle SAME TABLE REFERENCE constraint
