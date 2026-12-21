@@ -508,22 +508,21 @@ export function encryptFileStream(
       encryptedSize += Buffer.byteLength(chunk);
     });
 
-    readStream
-      .pipe(cipher)
-      .pipe(writeStream)
-      .on('finish', () => {
-        try {
-          const authTag = cipher.getAuthTag();
-          resolve({
-            iv, authTag, key,
-            checksum: checksum.digest('hex'),
-            encryptedSize,
-          });
-        } catch (err) {
-          reject(err);
-        }
+    // pipeline() (not .pipe()) so an error on ANY stage — including the
+    // read stream's own close() — is routed to reject() and every stage is
+    // destroyed. With .pipe() only writeStream had an 'error' listener, so a
+    // read/close error (e.g. EBADF) was an unhandled 'error' event that
+    // crashed the whole process.
+    pipeline(readStream, cipher, writeStream)
+      .then(() => {
+        const authTag = cipher.getAuthTag();
+        resolve({
+          iv, authTag, key,
+          checksum: checksum.digest('hex'),
+          encryptedSize,
+        });
       })
-      .on('error', reject);
+      .catch(reject);
   });
 }
 
@@ -567,11 +566,10 @@ export function decryptFileStream(
       });
     }
 
-    readStream
-      .pipe(decipher)
-      .pipe(writeStream)
-      .on('finish', resolve)
-      .on('error', reject);
+    // pipeline() so read-stream errors (incl. EBADF on close) and GCM
+    // auth-tag failures from the decipher are rejected instead of being
+    // unhandled 'error' events that crash the process.
+    pipeline(readStream, decipher, writeStream).then(resolve, reject);
   });
 }
 
