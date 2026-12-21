@@ -3,6 +3,7 @@ import { SharedSessionStore, isClusterMode } from '../utils/shared-session-store
 import rateLimit from 'express-rate-limit';
 import crypto from 'crypto';
 import fs from 'fs';
+import { pipeline } from 'stream';
 import path from 'path';
 import sql from 'mssql';
 import { getRequest } from '../db.js';
@@ -122,6 +123,34 @@ function parseSingleByteRange(rangeHeader: string, fileSize: number): { start: n
   }
 
   return { start, end };
+}
+
+/**
+ * Streams an already-open FileHandle to the response.
+ *
+ * The ReadStream is created FROM the FileHandle (fileHandle.createReadStream),
+ * so the stream owns the handle and closes it exactly once (autoClose).
+ * Never build a stream from the raw `fileHandle.fd` number and also call
+ * fileHandle.close(): that closes the same descriptor twice. The second close
+ * either fails with EBADF or — worse — closes a descriptor the OS has already
+ * handed to another request's stream, whose own close then fails with an
+ * unhandled EBADF 'error' event and crashes the process.
+ *
+ * pipeline() destroys the read stream (and so closes the handle) when the
+ * client disconnects early, and routes every stream error to the callback.
+ */
+function streamEmbedFromHandle(
+  fileHandle: fs.promises.FileHandle,
+  res: express.Response,
+  label: 'Range' | 'Full',
+  range?: { start: number; end: number },
+): void {
+  const stream = fileHandle.createReadStream(range ? { start: range.start, end: range.end } : {});
+  pipeline(stream, res, (streamErr) => {
+    if (streamErr && (streamErr as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+      console.error(`[Stream Error] ${label} embed stream failed mid-flight:`, streamErr.message);
+    }
+  });
 }
 
 function escapeHtml(value: string): string {
@@ -1400,19 +1429,7 @@ ${safeOgImageUrl ? `<meta name="twitter:image" content="${safeOgImageUrl}" />` :
         res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
         res.setHeader('Content-Length', String(end - start + 1));
 
-        // Create stream using the safe, pre-verified file descriptor
-        const stream = fs.createReadStream('', { fd: fileHandle.fd, start, end });
-        
-        stream.on('error', (streamErr) => {
-          console.error('[Stream Error] Range stream failed mid-flight:', streamErr.message);
-          stream.destroy();
-        });
-
-        // Ensure the system file handle closes when the stream finishes or user disconnects
-        res.on('close', async () => { if (fileHandle) await fileHandle.close().catch(() => {}); });
-        res.on('finish', async () => { if (fileHandle) await fileHandle.close().catch(() => {}); });
-
-        stream.pipe(res);
+        streamEmbedFromHandle(fileHandle, res, 'Range', { start, end });
         return;
       }
 
@@ -1421,19 +1438,7 @@ ${safeOgImageUrl ? `<meta name="twitter:image" content="${safeOgImageUrl}" />` :
       // ------------------------------------------
       res.setHeader('Content-Length', String(fileSize));
       
-      // Create stream using the safe, pre-verified file descriptor
-      const stream = fs.createReadStream('', { fd: fileHandle.fd });
-
-      stream.on('error', (streamErr) => {
-        console.error('[Stream Error] Full stream failed mid-flight:', streamErr.message);
-        stream.destroy();
-      });
-
-      // Ensure the system file handle closes when the stream finishes or user disconnects
-      res.on('close', async () => { if (fileHandle) await fileHandle.close().catch(() => {}); });
-      res.on('finish', async () => { if (fileHandle) await fileHandle.close().catch(() => {}); });
-
-      stream.pipe(res);
+      streamEmbedFromHandle(fileHandle, res, 'Full');
       return;
 
     } catch (error) {
