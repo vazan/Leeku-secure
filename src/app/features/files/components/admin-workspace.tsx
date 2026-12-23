@@ -448,6 +448,17 @@ export default function AdminWorkspace({
                       <AdminButton tone="cyan" onClick={() => startEditUser(target)}>Edit info</AdminButton>
                       <AdminButton tone="green" onClick={() => promptResetPassword(target)}>Reset password</AdminButton>
                       <AdminButton
+                        tone="cyan"
+                        onClick={() =>
+                          window.confirm(
+                            `Remove every passkey and recovery code for "${target.username}"? They will sign in with their password only until they add a new passkey.`,
+                          ) &&
+                          runAction(() => post(`/api/admin/users/${target.id}/passkeys/reset`), "Passkeys reset.")
+                        }
+                      >
+                        Reset passkeys
+                      </AdminButton>
+                      <AdminButton
                         tone="pink"
                         onClick={() =>
                           window.confirm(`Toggle account lock for "${target.username}"?`) &&

@@ -162,14 +162,18 @@ export default function App() {
     }
   };
 
-  const handleAuthSuccess = (_newToken: string, authenticatedUser: User) => {
+  const handleAuthSuccess = (
+    _newToken: string,
+    authenticatedUser: User,
+    options?: { openSettings?: boolean },
+  ) => {
     userRef.current = authenticatedUser;
     setToken("cookie");
     setUser(authenticatedUser);
     if (downloadToken) {
       setCurrentView("download");
     } else {
-      window.history.replaceState(null, "", "#dashboard");
+      window.history.replaceState(null, "", options?.openSettings ? "#dashboard/settings" : "#dashboard");
       setCurrentView("dashboard");
     }
   };

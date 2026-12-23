@@ -60,6 +60,8 @@ import {
   setUncShareAutoMaintenanceStatus,
 } from './server/middleware/maintenance-mode.js';
 import { createSessionRouter } from './server/routes/sessions.js';
+import { createPasskeyFeature, ensurePasskeySchema } from './server/routes/passkeys.js';
+import { createAppPasswordRouter, ensureAppPasswordSchema, looksLikeAppPassword, matchAppPassword } from './server/routes/app-passwords.js';
 import { createHealthRouter } from './server/routes/health.js';
 import { cleanupPublicShareDecryptedPreviewFiles, createPublicSharingRouter } from './server/routes/public-sharing.js';
 import { createPublicFolderSharingRouter } from './server/routes/public-folder-sharing.js';
@@ -146,6 +148,10 @@ export const TRASH_RETENTION_DAYS = parseInt(process.env.TRASH_RETENTION_DAYS ||
 const SESSION_COOKIE_NAME = process.env.SESSION_COOKIE_NAME || 'leeku_session';
 const REFRESH_COOKIE_NAME = process.env.REFRESH_COOKIE_NAME || 'leeku_refresh';
 const CSRF_COOKIE_NAME    = process.env.CSRF_COOKIE_NAME || 'leeku_csrf';
+// WebAuthn binds every passkey to this RP ID (a registrable domain, no scheme/port). Changing it
+// later orphans all registered passkeys, so production deployments should pin it explicitly.
+const WEBAUTHN_RP_ID      = (process.env.WEBAUTHN_RP_ID || new URL(APP_URL).hostname).trim();
+const WEBAUTHN_RP_NAME    = (process.env.WEBAUTHN_RP_NAME || 'Leeku Secure').trim();
 const HTTP_REQUEST_TIMEOUT_MS = parseNonNegativeIntEnv('HTTP_REQUEST_TIMEOUT_MS', 0);
 const HTTP_HEADERS_TIMEOUT_MS = parseNonNegativeIntEnv('HTTP_HEADERS_TIMEOUT_MS', 60_000);
 const HTTP_KEEP_ALIVE_TIMEOUT_MS = parseNonNegativeIntEnv('HTTP_KEEP_ALIVE_TIMEOUT_MS', 5_000);
@@ -887,11 +893,12 @@ app.use('/api/files/upload', uploadLimiter);
 // JWT helpers
 // ──────────────────────────────────────────────────────────────
 
-interface JwtPayload { sub: string; role: string; }
+// `apw` marks a session opened with an app password (restricted, see authenticateInteractive).
+interface JwtPayload { sub: string; role: string; apw?: string; }
 
-function signToken(userId: string, role: string): string {
+function signToken(userId: string, role: string, appPasswordId: string | null = null): string {
   return jwt.sign(
-    { sub: userId, role } as JwtPayload,
+    (appPasswordId ? { sub: userId, role, apw: appPasswordId } : { sub: userId, role }) as JwtPayload,
     getJwtSigningKey(),
     { algorithm: 'RS256', expiresIn: JWT_EXPIRY, issuer: JWT_ISSUER, audience: JWT_AUDIENCE }
   );
@@ -919,6 +926,7 @@ async function issueRefreshSession(
   userId: string,
   req: express.Request,
   res: express.Response,
+  appPasswordId: string | null = null,
 ): Promise<void> {
   const token = generateSecureToken(48);
   const expiresAt = new Date(Date.now() + REFRESH_EXPIRY * 1000);
@@ -928,13 +936,14 @@ async function issueRefreshSession(
   request.input('exp', sql.DateTimeOffset, expiresAt);
   request.input('ip', sql.NVarChar(45), getRequestIp(req));
   request.input('ua', sql.NVarChar(500), String(req.headers['user-agent'] || '').substring(0, 500) || null);
+  request.input('apw', sql.UniqueIdentifier, appPasswordId);
   await request.query(
     `DELETE FROM refresh_tokens
      WHERE user_id=@uid AND (expires_at<=SYSDATETIMEOFFSET() OR revoked_at<DATEADD(day,-1,SYSDATETIMEOFFSET()));`
   );
   await request.query(
-    `INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,created_at,revoked_at,ip_address,user_agent)
-     VALUES (NEWID(),@uid,@hash,@exp,SYSDATETIMEOFFSET(),NULL,@ip,@ua)`
+    `INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,created_at,revoked_at,ip_address,user_agent,app_password_id)
+     VALUES (NEWID(),@uid,@hash,@exp,SYSDATETIMEOFFSET(),NULL,@ip,@ua,@apw)`
   );
   setRefreshCookie(res, token);
 }
@@ -966,25 +975,28 @@ async function rotateRefreshSession(
 
   const request = await getRequest();
   request.input('hash', sql.Char(64), hashRefreshToken(token));
-  const result = await request.query<UserRow>(
+  const result = await request.query<UserRow & { app_password_id: string | null }>(
     `SELECT u.id,u.email_encrypted,u.email_iv,u.email_auth_tag,
             u.username_encrypted,u.username_iv,u.username_auth_tag,
             u.role,u.quota_id,u.storage_used_bytes,u.status,u.created_at,
-            u.failed_login_count,u.locked_until
+            u.failed_login_count,u.locked_until,rt.app_password_id
      FROM refresh_tokens rt
      JOIN users u ON u.id=rt.user_id
      WHERE rt.token_hash=@hash AND rt.revoked_at IS NULL
-       AND rt.expires_at>SYSDATETIMEOFFSET() AND u.status='Active'`
+       AND rt.expires_at>SYSDATETIMEOFFSET() AND u.status='Active'
+       AND (rt.app_password_id IS NULL OR EXISTS (
+         SELECT 1 FROM user_app_passwords ap WHERE ap.id=rt.app_password_id AND ap.user_id=u.id))`
   );
   if (!result.recordset.length) {
     return null;
   }
 
   await revokeRefreshSession(token);
+  const appPasswordId = result.recordset[0].app_password_id;
   const user = mapUserRow(result.recordset[0]);
-  const accessToken = signToken(user.id, user.role);
+  const accessToken = signToken(user.id, user.role, appPasswordId);
   setAuthCookie(res, accessToken);
-  await issueRefreshSession(user.id, req, res);
+  await issueRefreshSession(user.id, req, res, appPasswordId);
   return { user, accessToken };
 }
 
@@ -1369,6 +1381,8 @@ interface AuthenticatedRequest extends express.Request {
   user?: User;
   userId?: string;
   authToken?: string;
+  /** Set when the session was opened with an app password. */
+  appPasswordId?: string;
   file?: {
     fieldname: string;
     originalname: string;
@@ -1415,6 +1429,7 @@ async function authenticateUser(
   try {
     const request = await getRequest();
     request.input('id', sql.UniqueIdentifier, payload.sub);
+    request.input('apw', sql.UniqueIdentifier, payload.apw || null);
     // POURQUOI : the per-request COUNT(*) over `files` was an aggregation cost on
     // every authenticated call (list, download-prepare, status polling, ...).
     // `files_used` is not consumed by the frontend, so it is omitted here.
@@ -1423,12 +1438,15 @@ async function authenticateUser(
               username_encrypted, username_iv, username_auth_tag,
               role, quota_id, storage_used_bytes, status, created_at,
               failed_login_count, locked_until
-       FROM users WHERE id = @id AND status = 'Active'`
+       FROM users WHERE id = @id AND status = 'Active'
+         AND (@apw IS NULL OR EXISTS (SELECT 1 FROM user_app_passwords WHERE id = @apw AND user_id = @id))`
     );
+    // WHY the EXISTS: revoking an app password must cut off its still-valid access tokens at once.
     if (!result.recordset.length) { res.status(401).json({ error: 'Account not found or suspended.' }); return; }
     req.user   = mapUserRow(result.recordset[0]);
     req.userId = payload.sub;
     req.authToken = selectedToken;
+    req.appPasswordId = payload.apw || undefined;
     next();
   } catch (err) {
     console.error('[auth] DB error:', err);
@@ -1744,7 +1762,12 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(403).json({ error: 'Please verify your email address before logging in. Check your inbox for the verification link.' });
     }
 
-    const valid = await verifyPassword(password, row.password_hash!);
+    let valid = await verifyPassword(password, row.password_hash!);
+    let appPassword: { id: string; name: string } | null = null;
+    if (!valid && looksLikeAppPassword(password)) {
+      appPassword = await matchAppPassword(row.id, password, getRequestIp(req));
+      valid = Boolean(appPassword);
+    }
     if (!valid) {
       const newCount = (row.failed_login_count || 0) + 1;
       const lockUntil = newCount >= MAX_LOGIN_ATTEMPTS ? new Date(Date.now() + LOCKOUT_DURATION_MS) : null;
@@ -1757,15 +1780,24 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Invalid login or password combination.' });
     }
 
+    // With passkeys enrolled the password is only the first factor: no session yet, and the
+    // failed-attempt counter keeps running until the second factor succeeds.
+    // App passwords skip it: they exist for clients that cannot run WebAuthn and are scoped instead.
+    if (!appPassword && await passkeyFeature.userHasPasskeys(row.id)) {
+      await passkeyFeature.beginPendingMfa(row.id, res);
+      return res.json({ mfaRequired: true });
+    }
+
     const resetReq = await getRequest();
     resetReq.input('id', sql.UniqueIdentifier, row.id);
     await resetReq.query('UPDATE users SET failed_login_count=0, locked_until=NULL, last_login_at=SYSDATETIMEOFFSET() WHERE id=@id');
 
     const user  = mapUserRow(row);
-    const token = signToken(user.id, user.role);
+    const token = signToken(user.id, user.role, appPassword?.id ?? null);
     setAuthCookie(res, token);
-    await issueRefreshSession(user.id, req, res);
-    await logSystemEvent(user.id, user.username, 'Auth', 'User', user.id, req, 'User logged in.');
+    await issueRefreshSession(user.id, req, res, appPassword?.id ?? null);
+    await logSystemEvent(user.id, user.username, 'Auth', 'User', user.id, req,
+      appPassword ? `User logged in (app password "${appPassword.name}").` : 'User logged in.');
     res.json({ user });
   } catch (err) { console.error('[POST /api/auth/login]', err); res.status(500).json({ error: 'Login service unavailable.' }); }
 });
@@ -1807,8 +1839,23 @@ app.post('/api/auth/logout', async (req, res) => {
   res.json({ success: true });
 });
 
+/**
+ * authenticateUser, but refuses app-password sessions: account-security actions need the
+ * real password or a browser login, so a leaked app password cannot take over the account.
+ */
+const authenticateInteractive: express.RequestHandler = (req, res, next) => {
+  void authenticateUser(req as AuthenticatedRequest, res, (err?: unknown) => {
+    if (err) return next(err);
+    if ((req as AuthenticatedRequest).appPasswordId) {
+      res.status(403).json({ error: 'This action is not available when signed in with an app password. Sign in on the website instead.' });
+      return;
+    }
+    next();
+  });
+};
+
 const sessionRouteOptions = {
-  authenticate: authenticateUser as express.RequestHandler,
+  authenticate: authenticateInteractive,
   getCurrentRefreshTokenHash: (req: express.Request) => {
     const token = getCookieValue(req, REFRESH_COOKIE_NAME);
     return token ? hashRefreshToken(token) : null;
@@ -1819,7 +1866,90 @@ const sessionRouteOptions = {
 app.use('/api/auth/sessions', createSessionRouter(sessionRouteOptions));
 app.use('/api/users/me/sessions', createSessionRouter(sessionRouteOptions));
 
-app.post('/api/users/me/update', authenticateUser as express.RequestHandler, async (req: AuthenticatedRequest, res) => {
+// ──────────────────────────────────────────────────────────────
+// API: Passkeys (WebAuthn MFA + passwordless sign-in)
+// ──────────────────────────────────────────────────────────────
+
+/** Account checks + session issuance shared by the passkey and recovery-code sign-in paths. */
+async function completeLogin(
+  userId: string, req: express.Request, res: express.Response, method: string,
+): Promise<{ user?: User; status?: number; error?: string }> {
+  const request = await getRequest();
+  request.input('id', sql.UniqueIdentifier, userId);
+  const result = await request.query<UserRow>(
+    `SELECT id, email_encrypted, email_iv, email_auth_tag,
+            username_encrypted, username_iv, username_auth_tag,
+            role, quota_id, storage_used_bytes, status, created_at,
+            failed_login_count, locked_until, email_verified
+     FROM users WHERE id = @id`
+  );
+  const row = result.recordset[0];
+  if (!row) return { status: 400, error: 'Account not found.' };
+  if (row.locked_until && new Date(row.locked_until) > new Date()) {
+    const remaining = Math.ceil((new Date(row.locked_until).getTime() - Date.now()) / 60_000);
+    return { status: 429, error: `Account locked. Try again in ${remaining} minute(s).` };
+  }
+  if (row.status === 'Suspended') return { status: 403, error: 'Account suspended. Contact an administrator.' };
+  if (SMTP_ENABLED && !row.email_verified) {
+    return { status: 403, error: 'Please verify your email address before logging in. Check your inbox for the verification link.' };
+  }
+
+  const resetReq = await getRequest();
+  resetReq.input('id', sql.UniqueIdentifier, row.id);
+  await resetReq.query('UPDATE users SET failed_login_count=0, locked_until=NULL, last_login_at=SYSDATETIMEOFFSET() WHERE id=@id');
+
+  const user = mapUserRow(row);
+  setAuthCookie(res, signToken(user.id, user.role));
+  await issueRefreshSession(user.id, req, res);
+  await logSystemEvent(user.id, user.username, 'Auth', 'User', user.id, req, `User logged in (${method}).`);
+  return { user };
+}
+
+async function recordFailedLogin(userId: string, req: express.Request): Promise<void> {
+  const request = await getRequest();
+  request.input('id', sql.UniqueIdentifier, userId);
+  request.input('max', sql.Int, MAX_LOGIN_ATTEMPTS);
+  request.input('lu', sql.DateTimeOffset, new Date(Date.now() + LOCKOUT_DURATION_MS));
+  const result = await request.query<{ failed_login_count: number; locked: number }>(
+    `UPDATE users
+     SET failed_login_count = failed_login_count + 1,
+         locked_until = CASE WHEN failed_login_count + 1 >= @max THEN @lu ELSE locked_until END
+     OUTPUT INSERTED.failed_login_count,
+            CASE WHEN INSERTED.failed_login_count >= @max THEN 1 ELSE 0 END AS locked
+     WHERE id = @id`
+  );
+  const updated = result.recordset[0];
+  if (updated?.locked) {
+    await logSystemEvent(userId, null, 'Security', 'User', userId, req,
+      `Account locked after ${updated.failed_login_count} failed attempts (second factor).`);
+  }
+}
+
+const passkeyFeature = createPasskeyFeature({
+  authenticate: authenticateInteractive,
+  verifyAdmin: verifyAdmin as express.RequestHandler,
+  rpName: WEBAUTHN_RP_NAME,
+  rpID: WEBAUTHN_RP_ID,
+  // WHY: the origin checked is the page the browser shows, which in dev is the Vite server,
+  // not APP_URL; WEBAUTHN_ORIGINS overrides when the UI is served from another host.
+  expectedOrigins: (process.env.WEBAUTHN_ORIGINS
+    ? process.env.WEBAUTHN_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
+    : [...allowedOrigins, ...(NODE_ENV === 'production' ? [] : ['http://localhost:5173', 'http://127.0.0.1:5173'])]),
+  secureCookies: NODE_ENV === 'production',
+  cookieDomain: process.env.COOKIE_DOMAIN?.trim(),
+  getCookieValue,
+  completeLogin,
+  recordFailedLogin,
+  logEvent: logSystemEvent,
+});
+app.use('/api', passkeyFeature.router);
+
+app.use('/api', createAppPasswordRouter({
+  authenticate: authenticateInteractive,
+  logEvent: logSystemEvent,
+}));
+
+app.post('/api/users/me/update', authenticateInteractive, async (req: AuthenticatedRequest, res) => {
   const { username, email, password } = req.body;
   const userId = req.userId!;
   try {
@@ -2092,7 +2222,7 @@ app.post('/api/users/me/avatar/remove', authenticateUser as express.RequestHandl
 // API: User — Request Account Deletion (Step 1: generate token & email)
 // ──────────────────────────────────────────────────────────────
 
-app.post('/api/users/me/delete-request', authenticateUser as express.RequestHandler, async (req: AuthenticatedRequest, res) => {
+app.post('/api/users/me/delete-request', authenticateInteractive, async (req: AuthenticatedRequest, res) => {
   const userId = req.userId!;
   const username = req.user!.username;
   try {
@@ -6020,7 +6150,7 @@ app.post('/api/admin/users/create-dummy', authenticateUser as express.RequestHan
   }
 });
 
-app.post('/api/admin/users/:id/reset-password', authenticateUser as express.RequestHandler, verifyAdmin as express.RequestHandler, async (req: AuthenticatedRequest, res) => {
+app.post('/api/admin/users/:id/reset-password', authenticateInteractive, verifyAdmin as express.RequestHandler, async (req: AuthenticatedRequest, res) => {
   const userId = getSingleParam(req.params.id);
   const newPassword = String(req.body?.password || '').trim();
   if (!newPassword || newPassword.length < 8 || newPassword.length > 128) {
@@ -6121,7 +6251,7 @@ app.post('/api/admin/users/:id/quota', authenticateUser as express.RequestHandle
   } catch (err) { console.error('[POST /api/admin/users/:id/quota]', err); res.status(500).json({ error: 'Failed to update quota.' }); }
 });
 
-app.post('/api/admin/users/:id/edit', authenticateUser as express.RequestHandler, verifyAdmin as express.RequestHandler, async (req: AuthenticatedRequest, res) => {
+app.post('/api/admin/users/:id/edit', authenticateInteractive, verifyAdmin as express.RequestHandler, async (req: AuthenticatedRequest, res) => {
   const userId = getSingleParam(req.params.id); const { username, email, role, status, password } = req.body;
   try {
     const sets: string[] = []; const upReq = await getRequest(); upReq.input('id', sql.UniqueIdentifier, userId);
@@ -7613,6 +7743,10 @@ async function runStartupMigrations(): Promise<void> {
 
   // 2b'''. Per-user preferred storage device column + FK + index (idempotent).
   await ensureUserPreferredStorageColumn();
+
+  // 2b''''. Passkey, recovery code and WebAuthn challenge tables (idempotent).
+  await ensurePasskeySchema();
+  await ensureAppPasswordSchema();
 
   // 2c. Multi-storage migration: seed initial device from legacy env vars and
   // backfill existing rows (ADR-0001). Idempotent.
