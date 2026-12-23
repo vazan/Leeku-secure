@@ -62,6 +62,8 @@ import type {
   User,
 } from "@/app/shared/types";
 import SessionManager from "@/app/features/files/components/session-manager";
+import PasskeySettings from "@/app/features/files/components/passkey-settings";
+import AppPasswordSettings from "@/app/features/files/components/app-password-settings";
 import ThemeSettings from "@/app/features/files/components/theme-settings";
 import AdminWorkspace from "@/app/features/files/components/admin-workspace";
 import DashboardSidebar, {
@@ -3511,6 +3513,8 @@ export default function UserDashboard({
                   Save changes
                 </Button>
               </form>
+              <PasskeySettings />
+              <AppPasswordSettings />
               <form
                 onSubmit={submitQuotaRequest}
                 className="mt-6 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-6 shadow-[var(--shadow-hairline)]"
