@@ -23,6 +23,7 @@ import {
   Lock,
   LogOut,
   MoreHorizontal,
+  Pencil,
   Play,
   RotateCcw,
   Search,
@@ -2704,6 +2705,11 @@ export default function UserDashboard({
                       {/* filesTotal is the server-side total for the active
                           folder scope (M-3); fall back to the loaded set when
                           the total is unavailable. */}
+                      {visibleFolders.length > 0 && (
+                        <>
+                          {visibleFolders.length} folder{visibleFolders.length === 1 ? "" : "s"},{" "}
+                        </>
+                      )}
                       {(filesTotal > 0 ? filesTotal : currentFolderFiles.length)} file{(filesTotal > 0 ? filesTotal : currentFolderFiles.length) === 1 ? "" : "s"} {activeFolder ? "in this folder" : "in All Files root"}.
                       {normalizedSearch && (
                         <>
@@ -2774,7 +2780,7 @@ export default function UserDashboard({
               </div>
 
               {visibleFolders.length > 0 && (
-                <div className="mb-6 grid w-full min-w-0 gap-3 sm:grid-cols-2 lg:hidden">
+                <div className="mb-6 grid w-full min-w-0 gap-3 sm:hidden">
                   {visibleFolders.map((folder) => (
                     <button
                       key={folder.id}
@@ -2802,7 +2808,7 @@ export default function UserDashboard({
                 </div>
               )}
 
-              {filesLoading ? null : visibleFiles.length === 0 ? (
+              {filesLoading ? null : visibleFiles.length === 0 && visibleFolders.length === 0 ? (
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-8 text-center shadow-[var(--shadow-hairline)]">
                   <p className="text-sm font-medium">No matching files</p>
                   <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -2944,7 +2950,7 @@ export default function UserDashboard({
                   })}
                 </div>
               )}
-              {visibleFiles.length > 0 && (
+              {(visibleFiles.length > 0 || visibleFolders.length > 0) && (
               <div className="hidden overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[var(--shadow-hairline)] sm:block">
                 <table className="w-full table-fixed text-left text-sm">
                   <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-muted)] text-xs text-[var(--text-muted)]">
@@ -2968,6 +2974,79 @@ export default function UserDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {/* WHY: folders sit above files in the same list (Drive/Mega style)
+                        so users can browse the tree without the sidebar. */}
+                    {visibleFolders.map((folder) => (
+                      <tr
+                        key={`folder-${folder.id}`}
+                        onClick={() => setActiveFolderId(folder.id)}
+                        className="cursor-pointer hover:bg-[var(--bg-muted)]"
+                      >
+                        <td className="w-10 px-3 py-3" />
+                        <td className="min-w-0 px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setActiveFolderId(folder.id);
+                            }}
+                            className="flex min-w-0 items-center gap-3 text-left"
+                          >
+                            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[var(--bg-hover)] text-[var(--warning-linear)]">
+                              <Folder className="h-4 w-4" fill="currentColor" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block truncate font-medium">{folder.name}</span>
+                              {!activeFolder && normalizedSearch && folder.depth > 0 && (
+                                <span className="block truncate text-xs text-[var(--text-faint)]">
+                                  /{folder.pathLabel}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        </td>
+                        <td className="hidden w-24 px-3 py-3 text-[var(--text-muted)] md:table-cell">
+                          Folder
+                        </td>
+                        <td className="hidden w-20 px-3 py-3 text-[var(--text-muted)] sm:table-cell">
+                          {folder.file_count} file{folder.file_count === 1 ? "" : "s"}
+                        </td>
+                        <td className="hidden w-28 px-3 py-3 text-[var(--text-muted)] lg:table-cell">
+                          {new Date(folder.created_at).toLocaleDateString()}
+                        </td>
+                        <td className="w-60 px-2 py-3">
+                          <div className="flex w-56 justify-end gap-1">
+                            <IconButton
+                              label="Share folder"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                openFolderShare(folder);
+                              }}
+                            >
+                              <Share2 className="h-4 w-4" />
+                            </IconButton>
+                            <IconButton
+                              label="Rename folder"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                renameFolder(folder);
+                              }}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </IconButton>
+                            <IconButton
+                              label="Delete folder"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                deleteFolder(folder);
+                              }}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </IconButton>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                     {paginatedFiles.map((file) => {
                       const isSelected = selectedFileIds.includes(file.id);
                       return (
