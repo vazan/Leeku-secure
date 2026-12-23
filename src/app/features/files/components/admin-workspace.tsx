@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Database, Folder, FolderOpen, Plus, Server, ShieldAlert, Terminal, Users, AlertTriangle } from "lucide-react";
+import { Activity, Database, Fingerprint, Folder, FolderOpen, KeyRound, Lock, LockOpen, Pencil, Plus, Server, ShieldAlert, Terminal, Users, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { MaintenanceModeControl } from "@/app/shared/components/maintenance-mode-control";
 import type { AdminFileFolder, FileMetadata, Quota, SystemLog, SystemStats, User } from "@/app/shared/types";
@@ -444,11 +444,13 @@ export default function AdminWorkspace({
                     </td>
                     <td className="px-4 py-3">{formatBytes(target.storage_used)}</td>
                     <td className="px-4 py-3"><StatusBadge tone={target.status === "Active" ? "green" : "pink"}>{target.status}</StatusBadge></td>
-                    <td className="space-x-2 px-4 py-3 text-right">
-                      <AdminButton tone="cyan" onClick={() => startEditUser(target)}>Edit info</AdminButton>
-                      <AdminButton tone="green" onClick={() => promptResetPassword(target)}>Reset password</AdminButton>
+                    <td className="px-4 py-3">
+                      <div className="flex gap-2 whitespace-nowrap">
+                      <AdminButton tone="cyan" label="Edit info" onClick={() => startEditUser(target)}><Pencil className="h-3.5 w-3.5" /></AdminButton>
+                      <AdminButton tone="green" label="Reset password" onClick={() => promptResetPassword(target)}><KeyRound className="h-3.5 w-3.5" /></AdminButton>
                       <AdminButton
                         tone="cyan"
+                        label="Reset passkeys"
                         onClick={() =>
                           window.confirm(
                             `Remove every passkey and recovery code for "${target.username}"? They will sign in with their password only until they add a new passkey.`,
@@ -456,17 +458,19 @@ export default function AdminWorkspace({
                           runAction(() => post(`/api/admin/users/${target.id}/passkeys/reset`), "Passkeys reset.")
                         }
                       >
-                        Reset passkeys
+                        <Fingerprint className="h-3.5 w-3.5" />
                       </AdminButton>
                       <AdminButton
                         tone="pink"
+                        label={target.status === "Active" ? "Lock account" : "Unlock account"}
                         onClick={() =>
                           window.confirm(`Toggle account lock for "${target.username}"?`) &&
                           runAction(() => post(`/api/admin/users/${target.id}/suspend`), "Account status updated.")
                         }
                       >
-                        Toggle lock
+                        {target.status === "Active" ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
                       </AdminButton>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -649,9 +653,10 @@ function StatCard({ label, value, color }: { label: string; value: string; color
   return <div className={`border-2 bg-[var(--bg-panel)] p-5 shadow-[var(--admin-panel-shadow)] ${colors[color]}`}><span className="text-xs text-[var(--text-muted)]">{label}</span><strong className="mt-2 block text-2xl">{value}</strong></div>;
 }
 
-function AdminButton({ children, tone = "muted", type = "button", onClick, disabled = false }: { children: React.ReactNode; tone?: "muted" | "cyan" | "pink" | "green"; type?: "button" | "submit"; onClick?: () => void; disabled?: boolean }) {
+// `label` makes an icon-only button: tooltip + accessible name, tighter padding.
+function AdminButton({ children, tone = "muted", type = "button", onClick, disabled = false, label }: { children: React.ReactNode; tone?: "muted" | "cyan" | "pink" | "green"; type?: "button" | "submit"; onClick?: () => void; disabled?: boolean; label?: string }) {
   const tones = { muted: "border-[var(--border-subtle)] text-[var(--text-muted)]", cyan: "border-[var(--admin-border-info)] text-[var(--admin-info)]", pink: "border-[var(--admin-border-critical)] text-[var(--admin-critical)]", green: "border-[var(--admin-border-success)] text-[var(--admin-success)]" };
-  return <button type={type} onClick={onClick} disabled={disabled} className={`inline-flex items-center gap-1.5 border px-3 py-2 hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 ${tones[tone]}`}>{children}</button>;
+  return <button type={type} onClick={onClick} disabled={disabled} title={label} aria-label={label} className={`inline-flex items-center gap-1.5 border ${label ? "p-2" : "px-3 py-2"} hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 ${tones[tone]}`}>{children}</button>;
 }
 
 function StatusBadge({ tone, children }: { tone: "green" | "pink" | "muted"; children: React.ReactNode }) {
