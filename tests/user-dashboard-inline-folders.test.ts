@@ -474,15 +474,114 @@ describe('UserDashboard All files view: inline folders', suiteOptions, () => {
       const rows = await page.evaluate<string[]>(ROW_TEXTS);
       assert.match(rows[0], /^Invoices Folder/);
       assert.equal(Boolean(await page.evaluate(folderRow('Photos'))), false);
-      assert.match(await page.evaluate<string>(SUBTITLE), /^1 folder, /);
+      // regression: totals describe the whole level, filtered counts go in the suffix
+      assert.equal(
+        await page.evaluate<string>(SUBTITLE),
+        '2 folders, 1 file in All Files root. (1 folder, 0 files matching "INVO")',
+      );
+
+      // Act: matches a file and no folder
+      await typeSearch(page, 'readme');
+      await page.waitFor(`${ROW_TEXTS}.length === 1 && ${ROW_TEXTS}[0].includes('readme.txt')`, 'file-only match');
+
+      // Assert
+      assert.equal(
+        await page.evaluate<string>(SUBTITLE),
+        '2 folders, 1 file in All Files root. (0 folders, 1 file matching "readme")',
+      );
 
       // Act: nothing matches
       await typeSearch(page, 'zzz-no-match');
       await page.waitFor(HAS_EMPTY_STATE, 'empty state');
 
-      // Assert
+      // Assert: totals unchanged, both filtered counts are zero
       assert.equal(await page.evaluate(`${TABLE} === null`), true);
-      assert.doesNotMatch(await page.evaluate<string>(SUBTITLE), /folder/);
+      assert.equal(
+        await page.evaluate<string>(SUBTITLE),
+        '2 folders, 1 file in All Files root. (0 folders, 0 files matching "zzz-no-match")',
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('search on a level with zero folders: suffix has no folder part', async () => {
+    // Arrange: no folders, two root files
+    const page = await openDashboard({
+      folders: [],
+      filesByScope: { root: [file('file-1', 'report.txt', null), file('file-2', 'report-final.txt', null)] },
+    });
+    try {
+      await page.waitFor(`${ROW_TEXTS}.length === 2`, 'initial 2 rows');
+      assert.equal(await page.evaluate<string>(SUBTITLE), '2 files in All Files root.');
+
+      // Act: singular match
+      await typeSearch(page, 'final');
+      await page.waitFor(`${ROW_TEXTS}.length === 1`, 'filtered to 1 row');
+
+      // Assert
+      assert.equal(await page.evaluate<string>(SUBTITLE), '2 files in All Files root. (1 file matching "final")');
+
+      // Act: plural match
+      await typeSearch(page, 'report');
+      await page.waitFor(`${ROW_TEXTS}.length === 2`, 'back to 2 rows');
+
+      // Assert
+      assert.equal(await page.evaluate<string>(SUBTITLE), '2 files in All Files root. (2 files matching "report")');
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('search inside a folder: totals and suffix use the folder level and plural folders', async () => {
+    // Arrange: "Projects" holds three sub-folders, two of which match "a"
+    const page = await openDashboard({
+      folders: [
+        folder('f-proj', 'Projects', null, 0),
+        folder('f-alpha', 'Alpha', 'f-proj', 0),
+        folder('f-gamma', 'Gamma', 'f-proj', 0),
+        folder('f-beta', 'Bxtx', 'f-proj', 0),
+      ],
+      filesByScope: { root: [], 'f-proj': [file('file-p', 'brief.txt', 'f-proj')] },
+    });
+    try {
+      await page.waitFor(folderRow('Projects'), 'Projects row');
+      await page.evaluate(`${folderRow('Projects')}.click(); true`);
+      await page.waitFor(`${H1} === 'Projects' && ${ROW_TEXTS}.length === 4`, 'inside Projects');
+
+      // Act
+      await typeSearch(page, 'a');
+      await page.waitFor(`${ROW_TEXTS}.length === 2`, '2 matching folders');
+
+      // Assert
+      assert.equal(
+        await page.evaluate<string>(SUBTITLE),
+        '3 folders, 1 file in this folder. (2 folders, 0 files matching "a")',
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('folder row name cell shows only the folder name (no path line)', async () => {
+    // Arrange: nested folder reachable by path label at root search
+    const page = await openDashboard({
+      folders: [folder('f-docs', 'Docs', null, 0), folder('f-tax', 'Tax', 'f-docs', 0)],
+      filesByScope: { root: [] },
+    });
+    try {
+      await page.waitFor(folderRow('Docs'), 'Docs row');
+
+      // Act
+      await typeSearch(page, 'docs');
+      await page.waitFor(folderRow('Docs'), 'Docs row after search');
+
+      // Assert
+      const nameCell = await page.evaluate<string>(
+        `${folderRow('Docs')}.querySelector('td:nth-child(2)').textContent.trim()`,
+      );
+      assert.equal(nameCell, 'Docs');
+      assert.doesNotMatch(nameCell, /\//);
     } finally {
       await page.close();
     }
