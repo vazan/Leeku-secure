@@ -891,6 +891,14 @@ export default function UserDashboard({
     setSelectedFileIds([]);
   }, [activeFolderId]);
 
+  // WHY: subtitle totals describe the whole level, like filesTotal; search
+  // matches are reported separately in the "(… matching)" suffix.
+  const scopedFolderCount = useMemo(
+    () =>
+      folders.filter((folder) => (folder.parent_folder_id || null) === (activeFolderId || null)).length,
+    [activeFolderId, folders],
+  );
+
   const visibleFolders = useMemo(() => {
     const toPathParts = (folder: FileFolder) => {
       const names = [folder.name];
@@ -2705,16 +2713,21 @@ export default function UserDashboard({
                       {/* filesTotal is the server-side total for the active
                           folder scope (M-3); fall back to the loaded set when
                           the total is unavailable. */}
-                      {visibleFolders.length > 0 && (
+                      {scopedFolderCount > 0 && (
                         <>
-                          {visibleFolders.length} folder{visibleFolders.length === 1 ? "" : "s"},{" "}
+                          {scopedFolderCount} folder{scopedFolderCount === 1 ? "" : "s"},{" "}
                         </>
                       )}
                       {(filesTotal > 0 ? filesTotal : currentFolderFiles.length)} file{(filesTotal > 0 ? filesTotal : currentFolderFiles.length) === 1 ? "" : "s"} {activeFolder ? "in this folder" : "in All Files root"}.
                       {normalizedSearch && (
                         <>
                           {" "}
-                          ({visibleFiles.length} matching "{search.trim()}")
+                          ({scopedFolderCount > 0 && (
+                            <>
+                              {visibleFolders.length} folder{visibleFolders.length === 1 ? "" : "s"},{" "}
+                            </>
+                          )}
+                          {visibleFiles.length} file{visibleFiles.length === 1 ? "" : "s"} matching "{search.trim()}")
                         </>
                       )}
                     </>
@@ -2995,14 +3008,7 @@ export default function UserDashboard({
                             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[var(--bg-hover)] text-[var(--warning-linear)]">
                               <Folder className="h-4 w-4" fill="currentColor" />
                             </span>
-                            <span className="min-w-0">
-                              <span className="block truncate font-medium">{folder.name}</span>
-                              {!activeFolder && normalizedSearch && folder.depth > 0 && (
-                                <span className="block truncate text-xs text-[var(--text-faint)]">
-                                  /{folder.pathLabel}
-                                </span>
-                              )}
-                            </span>
+                            <span className="min-w-0 truncate font-medium">{folder.name}</span>
                           </button>
                         </td>
                         <td className="hidden w-24 px-3 py-3 text-[var(--text-muted)] md:table-cell">
