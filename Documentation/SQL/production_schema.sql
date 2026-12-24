@@ -413,6 +413,13 @@ CREATE NONCLUSTERED INDEX [IX_file_folders_owner_parent] ON [dbo].[file_folders]
 WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, SORT_IN_TEMPDB = OFF, 
     DROP_EXISTING = OFF, ONLINE = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON, 
     OPTIMIZE_FOR_SEQUENTIAL_KEY = OFF) ON [PRIMARY]
+
+-- Child lookup by parent only (public share recursive CTEs have no owner filter)
+CREATE NONCLUSTERED INDEX [IX_file_folders_parent] ON [dbo].[file_folders]
+([parent_folder_id] ASC)
+WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, SORT_IN_TEMPDB = OFF, 
+    DROP_EXISTING = OFF, ONLINE = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON, 
+    OPTIMIZE_FOR_SEQUENTIAL_KEY = OFF) ON [PRIMARY]
 GO
 
 CREATE NONCLUSTERED INDEX [IX_files_owner_id] ON [dbo].[files]

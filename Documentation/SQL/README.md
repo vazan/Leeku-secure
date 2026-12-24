@@ -191,6 +191,7 @@ This file provides best practices and examples for building application code tha
 9. **system_config** — Operational settings (maintenance mode)
 
 ### Indexes (12 Total)
+- **file_folders:** (owner_user_id, parent_folder_id, name), parent_folder_id (`IX_file_folders_parent`, created by server startup migration)
 - **files:** owner_id, status, expires_at (filtered)
 - **users:** email_hash, username_hash, status (filtered), tokens (filtered)
 - **refresh_tokens:** user_active (filtered)

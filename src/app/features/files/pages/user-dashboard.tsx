@@ -80,6 +80,7 @@ import FileTypeIcon, {
 } from "@/app/shared/components/common/file-type-icon";
 import type { TextFilePreviewData } from "@/app/shared/components/common/text-file-preview";
 import { downloadWithProgress } from "@/app/shared/utils/download-with-progress";
+import { folderDepthLimitError, parseMaxFolderDepth } from "@/app/shared/utils/folder-depth";
 import {
   exceedsVideoEmbedSizeLimit,
   getVideoEmbedSizeLimitMessage,
@@ -424,6 +425,8 @@ export default function UserDashboard({
   const [trashLoading, setTrashLoading] = useState(false);
   const [folders, setFolders] = useState<FileFolder[]>([]);
   const [foldersLoaded, setFoldersLoaded] = useState(false);
+  // Server-provided nesting limit; null until known (pre-check is skipped).
+  const [maxFolderDepth, setMaxFolderDepth] = useState<number | null>(null);
   const [foldersLoading, setFoldersLoading] = useState(false);
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [links, setLinks] = useState<ShareLink[]>([]);
@@ -598,8 +601,10 @@ export default function UserDashboard({
         headers: authHeaders(token),
       });
       if (foldersResponse.ok) {
-        const nextFolders = ((await foldersResponse.json()).folders || []) as FileFolder[];
+        const foldersPayload = await foldersResponse.json();
+        const nextFolders = (foldersPayload.folders || []) as FileFolder[];
         setFolders(nextFolders);
+        setMaxFolderDepth(parseMaxFolderDepth(foldersPayload.max_folder_depth));
         setFoldersLoaded(true);
         setActiveFolderId((current) =>
           current && !nextFolders.some((folder) => folder.id === current) ? null : current,
@@ -1692,8 +1697,9 @@ export default function UserDashboard({
   };
 
   const createFolder = async () => {
-    if (activeFolderDepth >= 5) {
-      notifyError("Maximum folder depth is 5.");
+    const depthError = folderDepthLimitError(activeFolderDepth, maxFolderDepth);
+    if (depthError) {
+      notifyError(depthError);
       return;
     }
     const name = window.prompt("Folder name")?.trim();
@@ -1710,6 +1716,11 @@ export default function UserDashboard({
       notify("Folder created.");
       void loadFolders(true);
       return;
+    }
+
+    if (response.status === 400) {
+      const serverMax = parseMaxFolderDepth(data?.max_folder_depth);
+      if (serverMax !== null) setMaxFolderDepth(serverMax);
     }
 
     if (response.status === 409) {

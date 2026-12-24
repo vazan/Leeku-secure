@@ -92,6 +92,8 @@ Evidence:
 | DELETE | /api/sharing/links/:id | User | Sharing link delete exists | Leeku-MSSQL/src/server.ts |
 | POST | /api/sharing/links/:id/remove | User | Sharing link delete alias exists | Leeku-MSSQL/src/server.ts |
 | POST | /api/files/:id/share | User | Create share link exists | Leeku-MSSQL/src/server.ts |
+| GET | /api/file-folders | User | Returns `{ folders: Folder[], max_folder_depth: number }`; `max_folder_depth` (currently 15) is the server-enforced nesting limit clients should use for pre-checks | Leeku-MSSQL/src/server.ts, Leeku-MSSQL/src/server/utils/folder-depth.ts |
+| POST | /api/file-folders | User | Creates a folder (`{ name, parent_folder_id }`); a child deeper than the limit returns 400 `{ error: "Maximum folder depth is 15.", max_folder_depth: 15 }` | Leeku-MSSQL/src/server.ts |
 
 ### 3.5 Public Share Router
 

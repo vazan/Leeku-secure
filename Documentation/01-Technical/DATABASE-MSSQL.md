@@ -58,6 +58,7 @@ Observed table references in route handlers:
 - share_links
 - files
 - users
+- file_folders (indexes `IX_file_folders_owner_parent` and `IX_file_folders_parent`, both created idempotently by the server startup migration; the latter supports the public share recursive CTEs that join on `parent_folder_id` alone)
 
 Evidence:
 - Leeku-MSSQL/src/server/routes/sessions.ts
