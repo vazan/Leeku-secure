@@ -43,6 +43,7 @@ import {
   resolveProfilePictureUserIdFromToken,
 } from './server/utils/profile-picture.js';
 import { detectFileMime } from './server/utils/file-mime-detect.js';
+import { MAX_FOLDER_DEPTH, canCreateChildFolder } from './server/utils/folder-depth.js';
 import {
   startExpiryCleanup, stopExpiryCleanup,
   computeExpiresAt, isValidTtl,
@@ -1155,7 +1156,6 @@ function mapFolderRow(row: FolderRow): FileFolder {
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_FOLDER_DEPTH = 10;
 
 function normalizeFolderName(value: unknown): string {
   return String(value || '').trim().replace(/\s+/g, ' ');
@@ -2616,7 +2616,7 @@ app.get('/api/file-folders', authenticateUser as express.RequestHandler, async (
        GROUP BY ff.id, ff.owner_user_id, ff.parent_folder_id, ff.name, ff.created_at, ff.updated_at
        ORDER BY ff.parent_folder_id ASC, ff.name ASC`
     );
-    res.json({ folders: result.recordset.map(mapFolderRow) });
+    res.json({ folders: result.recordset.map(mapFolderRow), max_folder_depth: MAX_FOLDER_DEPTH });
   } catch (err) { console.error('[GET /api/file-folders]', err); res.status(500).json({ error: 'Failed to load folders.' }); }
 });
 
@@ -2645,8 +2645,8 @@ app.post('/api/file-folders', authenticateUser as express.RequestHandler, async 
         }
       }
       const depth = await getFolderDepth(parentFolderId, req.userId!);
-      if (depth >= MAX_FOLDER_DEPTH) {
-        return res.status(400).json({ error: `Maximum folder depth is ${MAX_FOLDER_DEPTH}.` });
+      if (!canCreateChildFolder(depth)) {
+        return res.status(400).json({ error: `Maximum folder depth is ${MAX_FOLDER_DEPTH}.`, max_folder_depth: MAX_FOLDER_DEPTH });
       }
     }
 
@@ -7594,6 +7594,14 @@ async function ensureFileFolderSchema(): Promise<void> {
   await idx2.query(`
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='IX_file_folders_owner_parent' AND object_id=OBJECT_ID('dbo.file_folders'))
       CREATE INDEX IX_file_folders_owner_parent ON dbo.file_folders(owner_user_id, parent_folder_id, name);
+  `);
+
+  // WHY: public share recursive CTEs walk children via ff.parent_folder_id=ft.id
+  // without an owner filter, so the owner-leading index above cannot be seeked.
+  const idx3 = await getRequest();
+  await idx3.query(`
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='IX_file_folders_parent' AND object_id=OBJECT_ID('dbo.file_folders'))
+      CREATE NONCLUSTERED INDEX IX_file_folders_parent ON dbo.file_folders(parent_folder_id);
   `);
   
   // Only alter files table if it exists - check dbo.files first

@@ -56,6 +56,7 @@ Unknown:
 - Request validation should reject malformed payloads with 4xx.
 - Response payloads should avoid leaking internal stack or secrets.
 - File/share route schemas are implementation-derived and must be formalized in OpenAPI.
+- Folder nesting limit: the server is authoritative. `GET /api/file-folders` exposes it as `max_folder_depth` (additive field next to `folders`), and the `POST /api/file-folders` depth-limit 400 repeats it. Clients (web UI, desktop app, app-password clients) must use this value rather than a hard-coded limit; if it is absent, skip the client pre-check and rely on the 400 error.
 
 ## Route Group Contract Map
 
